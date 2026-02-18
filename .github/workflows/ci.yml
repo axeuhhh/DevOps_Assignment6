@@ -1,0 +1,80 @@
+name: CI – Build & Test
+
+# Trigger: runs when a PR is merged into main (a merge fires a push event on main)
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    name: Build and Test
+    runs-on: ubuntu-latest
+
+    # ── MySQL service container ──────────────────────────────────────────────
+    # The app's application.yaml points to MySQL. We spin one up here so
+    # Flyway migrations and JDBC tests have a real database to talk to.
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: password
+          MYSQL_DATABASE: mn_playground
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      # ── 1. Checkout ─────────────────────────────────────────────────────────
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      # ── 2. Java 21 ──────────────────────────────────────────────────────────
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      # ── 3. Gradle cache ─────────────────────────────────────────────────────
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      # ── 4. Build (compiles + runs tests + produces shadow JAR) ──────────────
+      # We disable the Micronaut test-resources plugin so it does NOT try to
+      # spin up its own container – our service container above handles MySQL.
+      # Micronaut reads datasource config from these env vars automatically.
+      - name: Build with Gradle (runs all tests)
+        env:
+          DATASOURCES_DEFAULT_URL: jdbc:mysql://127.0.0.1:3306/mn_playground
+          DATASOURCES_DEFAULT_USERNAME: root
+          DATASOURCES_DEFAULT_PASSWORD: password
+          DATASOURCES_DEFAULT_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+        run: |
+          chmod +x ./gradlew
+          ./gradlew build -Pmicronaut.test.resources.enabled=false
+
+      # ════════════════════════════════════════════════════════════════════════
+      # BONUS – Where should the .jar go after the build?
+      # Three destinations are covered below.
+      # ════════════════════════════════════════════════════════════════════════
+
+      # ── BONUS 1: GitHub Actions Artifact ────────────────────────────────────
+      # Stores the JAR inside the workflow run (downloadable from the Actions UI
+      # for 30 days). Zero setup required – uses the built-in artifact store.
+      - name: Upload JAR as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: micronaut-crud-jar
+          path: build/libs/*-all.jar
+          retention-days: 30
